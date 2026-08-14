@@ -6,7 +6,18 @@ A cognitive architecture in Rust combining spiking neural networks with foundati
 
 Cortex is a research platform for studying how spiking neural dynamics can form associative knowledge from multimodal input. It encodes perception (DINOv2, CLIP, Whisper, MiniLM) into spike trains, imprints knowledge into synaptic weights, and recalls through spreading activation across 2 billion connections — the same mechanism the brain uses.
 
-The system watches YouTube videos, extracts knowledge triples via LLM, imprints them into actual synaptic connections between neuron assemblies, and discovers emergent cross-domain associations through neural propagation. Knowledge lives in the weights, not in a database.
+The system watches YouTube videos, extracts knowledge triples via LLM, and stores them as weighted
+associations between concept assemblies. Those associations are not static rows: every edge carries a
+fast and a slow weight, decays with real elapsed time, consolidates during sleep only if it earned it,
+and can be erased with a receipt. **Cortex is built around retention — what a memory keeps, downgrades
+and discards — rather than around retrieval alone.**
+
+> **Where knowledge actually lives.** The concept association graph is the substrate of record, and
+> recall is BFS over it. The 2M-neuron spiking network runs alongside it and contributes the
+> `[emergent]` tag, but its synapses are randomly wired and the imprinted fraction is on the order of
+> 10⁻⁶, so it should not be read as the store of knowledge. Earlier versions of this README claimed
+> otherwise; the claim was wrong. See
+> [docs/RETENTION.md](docs/RETENTION.md) for what is and is not load-bearing.
 
 ### Neuroscience Alignment
 
@@ -17,7 +28,9 @@ Cortex is grounded in real neuroscience. See [docs/NEUROSCIENCE.md](docs/NEUROSC
 | **Neurons** | Leaky integrate-and-fire with spike-frequency adaptation | ALIF neurons (2M), SoA layout |
 | **Learning** | Three-factor STDP (pre/post timing × neuromodulator) | Eligibility traces × dopamine/ACh gating |
 | **Stability** | Homeostatic multiplicative synaptic scaling | Multiplicative drive scaling (preserves weight ratios) |
-| **Recall** | Spreading activation through synaptic connections | Spike propagation through 2B imprinted synapses |
+| **Recall** | Spreading activation through synaptic connections | BFS over the concept association graph, plus spike propagation for emergent hints |
+| **Retention** | Synaptic consolidation — labile trace decays, consolidated trace persists | Dual fast/slow edge weights, time-based decay, sleep-gated consolidation |
+| **Forgetting** | Synaptic downscaling and pruning of unused connections | Sub-threshold edges pruned, orphaned concepts reclaimed |
 | **Sequences** | Theta phase precession (temporal offset → STDP) | STDP-timed chain imprinting (5-step offset) |
 | **Modulation** | DA (reward), ACh (attention), NE (arousal), 5-HT (mood) | Four scalar modulators controlling learning and recall modes |
 | **Concepts** | Cell assemblies (~100 co-firing neurons) | 100-neuron dedicated assemblies per concept |

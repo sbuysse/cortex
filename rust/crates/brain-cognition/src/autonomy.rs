@@ -123,6 +123,20 @@ async fn run_cycle(brain: &BrainState) {
             let mut sb = sb.lock().unwrap();
             tracing::info!("Spiking brain sleep cycle starting");
             brain_spiking::sleep::sleep_cycle(&mut sb.network, 500);
+
+            // Consolidate the concept graph, where the knowledge actually lives.
+            // Decay is a function of elapsed wall-clock time, so calling this on
+            // every sleep cycle is safe — frequent sleep does not age memory.
+            let report = sb.knowledge.consolidate(0.5);
+            if let Err(e) = sb.knowledge.save_edge_state() {
+                tracing::warn!("Could not persist edge lifecycle state: {e}");
+            }
+            tracing::info!(
+                "Knowledge consolidation — {} edges ({} pruned, {} concepts dropped), {:.2} weight made durable",
+                report.edges_after, report.edges_pruned, report.concepts_pruned,
+                report.weight_consolidated
+            );
+
             let stats = sb.stats();
             tracing::info!(
                 "Spiking brain sleep complete — {} neurons, {} synapses, {} last_spikes",

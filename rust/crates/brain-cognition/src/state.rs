@@ -287,6 +287,18 @@ impl BrainState {
                         let t0 = std::time::Instant::now();
                         let count = triples.len();
                         let mut sb = sb_clone.lock().unwrap();
+
+                        // Gate durability on the brain's state at the moment of
+                        // learning. Knowledge arriving while it is rewarded or
+                        // attending earns the right to consolidate later; the rest
+                        // stays in the fast weight and decays unless it gets used.
+                        let salience = brain_spiking::retention::salience_from_modulators(
+                            sb.network.modulators.dopamine,
+                            sb.network.modulators.acetylcholine,
+                            sb.network.modulators.norepinephrine,
+                        );
+                        sb.knowledge.set_write_salience(salience);
+
                         let mut imprinted = 0;
                         for (triple, topic, seq_idx) in &triples {
                             sb.knowledge.learn_triple_with_topic(triple, topic, *seq_idx);

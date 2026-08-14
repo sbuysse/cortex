@@ -4,11 +4,15 @@ pub mod concepts;
 pub mod gpu;
 pub mod knowledge;
 pub mod neuromodulation;
+pub mod passages;
 pub mod network;
 pub mod neuron;
 pub mod plasticity;
 pub mod region;
 pub mod regions;
+pub mod retention;
+pub mod retrieval;
+pub mod semantic;
 pub mod sleep;
 pub mod spike_decoder;
 pub mod structural;
@@ -97,6 +101,14 @@ impl SpikingBrain {
         let loaded_triples = if let Some(ref dir) = data_dir {
             knowledge.set_data_dir(dir);
             let triples = knowledge.load_from_file(&dir.join("triples.log"));
+            // The log rebuilds which edges exist; the snapshot restores what they
+            // had become — how consolidated, how used, how recently touched.
+            let restored = knowledge.load_edge_state();
+            if restored == 0 && !triples.is_empty() {
+                // No snapshot: this corpus predates the retention lifecycle. Without
+                // this it would be aged by its full archival age and pruned entire.
+                knowledge.grandfather_replayed_knowledge();
+            }
             if !triples.is_empty() {
                 tracing::info!("Spiking brain loaded {} persisted triples ({} associations, {} concepts)",
                     triples.len(), knowledge.num_associations(), knowledge.num_concepts());
@@ -153,6 +165,14 @@ impl SpikingBrain {
         let loaded_triples = if let Some(ref dir) = data_dir {
             knowledge.set_data_dir(dir);
             let triples = knowledge.load_from_file(&dir.join("triples.log"));
+            // The log rebuilds which edges exist; the snapshot restores what they
+            // had become — how consolidated, how used, how recently touched.
+            let restored = knowledge.load_edge_state();
+            if restored == 0 && !triples.is_empty() {
+                // No snapshot: this corpus predates the retention lifecycle. Without
+                // this it would be aged by its full archival age and pruned entire.
+                knowledge.grandfather_replayed_knowledge();
+            }
             if !triples.is_empty() {
                 tracing::info!("Spiking brain loaded {} persisted triples ({} associations, {} concepts)",
                     triples.len(), knowledge.num_associations(), knowledge.num_concepts());

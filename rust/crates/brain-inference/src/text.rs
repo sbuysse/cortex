@@ -55,18 +55,74 @@ impl Tokenizer {
         Ok(Self { vocab, unk_id, cls_id, sep_id, pad_id })
     }
 
-    /// Simple tokenization: lowercase + split on whitespace + lookup.
-    /// Not full WordPiece, but good enough for category labels.
+    /// Greedy longest-match-first WordPiece, as BERT defines it.
+    ///
+    /// The previous implementation looked each whitespace-separated word up
+    /// whole and fell back to `[UNK]`. That is adequate for a fixed label set
+    /// whose words are all in vocabulary, and quietly destructive for free text:
+    /// "flashattention" or "photosynthesis" are not single vocabulary entries, so
+    /// every such token collapsed to `[UNK]` and the resulting sentence embedding
+    /// described nothing. Subword splitting is what makes the embedding comparable
+    /// to the one the Python model produces for the same string.
+    fn wordpiece(&self, word: &str, out: &mut Vec<i64>) {
+        // Vocabulary entries top out well below this; anything longer is not a
+        // word we can usefully split.
+        const MAX_CHARS: usize = 100;
+        let chars: Vec<char> = word.chars().collect();
+        if chars.is_empty() {
+            return;
+        }
+        if chars.len() > MAX_CHARS {
+            out.push(self.unk_id);
+            return;
+        }
+
+        let mut sub_ids: Vec<i64> = Vec::new();
+        let mut start = 0usize;
+        while start < chars.len() {
+            // Longest match from `start`, with the "##" continuation prefix on
+            // every piece after the first.
+            let mut end = chars.len();
+            let mut matched: Option<i64> = None;
+            while start < end {
+                let piece: String = chars[start..end].iter().collect();
+                let candidate = if start == 0 { piece } else { format!("##{piece}") };
+                if let Some(&id) = self.vocab.get(&candidate) {
+                    matched = Some(id);
+                    break;
+                }
+                end -= 1;
+            }
+            match matched {
+                Some(id) => {
+                    sub_ids.push(id);
+                    start = end;
+                }
+                None => {
+                    // No prefix of the remainder is in vocabulary: the whole word
+                    // is unrepresentable, exactly as reference WordPiece decides.
+                    out.push(self.unk_id);
+                    return;
+                }
+            }
+        }
+        out.extend(sub_ids);
+    }
+
+    /// Tokenize to (input_ids, attention_mask), padded to `max_len`.
     pub fn encode(&self, text: &str, max_len: usize) -> (Vec<i64>, Vec<i64>) {
         let mut ids = vec![self.cls_id];
         let lower = text.to_lowercase();
 
+        let mut pieces: Vec<i64> = Vec::new();
         for word in lower.split_whitespace() {
             let clean: String = word.chars().filter(|c| c.is_alphanumeric()).collect();
             if clean.is_empty() { continue; }
-            let id = self.vocab.get(&clean).copied().unwrap_or(self.unk_id);
-            ids.push(id);
+            self.wordpiece(&clean, &mut pieces);
+        }
+        for id in pieces {
             if ids.len() >= max_len - 1 { break; }
+            ids.push(id);
         }
         ids.push(self.sep_id);
 
