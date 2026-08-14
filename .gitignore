@@ -57,3 +57,8 @@ sweep_queue.json
 docs/*
 !docs/API.md
 !docs/LESSONS.md
+
+# Exported model weights — regenerate with scripts/export_minilm_ts.py
+models/
+.playwright-mcp/
+.superpowers/
