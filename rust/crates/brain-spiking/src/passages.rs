@@ -30,11 +30,35 @@ use crate::semantic::{cosine, ConceptEmbedder};
 pub struct Passage {
     pub text: String,
     pub topic: String,
+    /// Session date, as written in the transcript's `[...]` header.
+    ///
+    /// Dialogue states time relatively — "last year", "next month", "the week
+    /// before" — and those phrases only resolve against the date of the session
+    /// that contains them. That header was previously skipped as noise, so the
+    /// anchor was discarded at ingest and the generator could only echo the
+    /// relative phrase back: gold "2022" answered "Last year", gold "June 2023"
+    /// answered "Next month". Kept here and re-attached at retrieval time.
+    #[serde(default)]
+    pub date: String,
     pub stored_at: u64,
     pub last_accessed: u64,
     pub access_count: u32,
     #[serde(skip)]
     pub embedding: Vec<f32>,
+}
+
+impl Passage {
+    /// The passage as it should reach a reader: date-anchored when known.
+    ///
+    /// Applied at output only — `text` stays verbatim so neighbourhood lookup
+    /// by exact match keeps working.
+    fn dated(&self) -> String {
+        if self.date.is_empty() {
+            self.text.clone()
+        } else {
+            format!("[{}] {}", self.date, self.text)
+        }
+    }
 }
 
 impl Passage {
@@ -90,9 +114,16 @@ impl PassageStore {
         embedder: Option<&dyn ConceptEmbedder>,
     ) -> usize {
         let mut added = 0;
+        // A `[...]` line is the session's date header, not a turn. It is not
+        // stored as a passage, but it dates every turn that follows it.
+        let mut current_date = String::new();
         for line in text.lines() {
             let line = line.trim();
-            if line.len() < self.min_len || line.starts_with('[') {
+            if line.starts_with('[') {
+                current_date = line.trim_matches(['[', ']']).trim().to_string();
+                continue;
+            }
+            if line.len() < self.min_len {
                 continue;
             }
             if self.passages.iter().any(|p| p.text == line) {
@@ -102,6 +133,7 @@ impl PassageStore {
             self.passages.push(Passage {
                 text: line.to_string(),
                 topic: topic.to_string(),
+                date: current_date.clone(),
                 stored_at: now,
                 last_accessed: 0,
                 access_count: 0,
@@ -165,7 +197,7 @@ impl PassageStore {
         }
         scored
             .into_iter()
-            .map(|(i, sc)| (self.passages[i].text.clone(), sc))
+            .map(|(i, sc)| (self.passages[i].dated(), sc))
             .collect()
     }
 
@@ -210,9 +242,14 @@ impl PassageStore {
             .map(|i| self.passages[i].text.as_str())
             .collect();
         if joined.is_empty() {
-            text.to_string()
+            return text.to_string();
+        }
+        let body = joined.join(" ");
+        let date = &self.passages[idx].date;
+        if date.is_empty() {
+            body
         } else {
-            joined.join(" ")
+            format!("[{date}] {body}")
         }
     }
 }
@@ -334,6 +371,7 @@ mod tests {
         let p = Passage {
             text: "x".into(),
             topic: "t".into(),
+            date: String::new(),
             stored_at: 1_000_000,
             last_accessed: 0,
             access_count: 0,

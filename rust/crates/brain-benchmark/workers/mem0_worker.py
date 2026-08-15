@@ -33,20 +33,50 @@ def log(msg):
     print(f"[mem0_worker] {msg}", file=sys.stderr, flush=True)
 
 
+def _leading_date(text):
+    """ISO date from a transcript's opening `[...]` header, if parseable.
+
+    LoCoMo writes `[8 May, 2023]`; BEAM uses non-date labels, which simply
+    return None rather than being forced into a timestamp.
+    """
+    import re
+    from datetime import datetime
+
+    m = re.match(r"\s*\[([^\]]{4,40})\]", text or "")
+    if not m:
+        return None
+    raw = m.group(1).strip().replace(",", "")
+    for fmt in ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y", "%Y-%m-%d", "%d %B %Y %I:%M %p"):
+        try:
+            return datetime.strptime(raw, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
 def build_memory():
     """Construct a mem0 Memory with a fully local embedder where possible."""
     from mem0 import Memory
 
     infer = os.environ.get("MEM0_INFER") == "1"
 
-    embedder_model = os.environ.get(
-        "MEM0_EMBEDDER_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
-    )
+    # mem0's published LoCoMo 92.5 is not reproducible on a local 384-dim
+    # MiniLM: its own default is OpenAI text-embedding-3-small at 1536 dims, and
+    # retrieval quality depends heavily on it. Running mem0 below its documented
+    # configuration would understate it exactly the way the missing BM25 arm did.
+    # MEM0_EMBEDDER=openai gives it its real stack.
+    if os.environ.get("MEM0_EMBEDDER") == "openai":
+        embedder_model = os.environ.get("MEM0_EMBEDDER_MODEL", "text-embedding-3-small")
+        embedder = {"provider": "openai", "config": {"model": embedder_model}}
+        dims = int(os.environ.get("MEM0_EMBED_DIMS", "1536"))
+    else:
+        embedder_model = os.environ.get(
+            "MEM0_EMBEDDER_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+        )
+        embedder = {"provider": "huggingface", "config": {"model": embedder_model}}
+        dims = int(os.environ.get("MEM0_EMBED_DIMS", "384"))
     config = {
-        "embedder": {
-            "provider": "huggingface",
-            "config": {"model": embedder_model},
-        },
+        "embedder": embedder,
         "vector_store": {
             "provider": "qdrant",
             "config": {
@@ -54,7 +84,7 @@ def build_memory():
                 # or scenario order silently changes the results.
                 "on_disk": False,
                 "collection_name": f"bench_{uuid.uuid4().hex[:8]}",
-                "embedding_model_dims": int(os.environ.get("MEM0_EMBED_DIMS", "384")),
+                "embedding_model_dims": dims,
             },
         },
     }
@@ -133,11 +163,26 @@ class Mem0Store:
         understate it, so raw-text ingestion always infers.
         """
         before = len(self._all())
+        text = req["text"]
+        kwargs = {}
+        # Pass the session date through as mem0's own `timestamp`.
+        #
+        # Transcripts open with a `[8 May, 2023]` header and mem0 accepts a
+        # timestamp per memory, but this worker never supplied one -- so its
+        # memories were undated while Cortex anchors dates explicitly. Measured
+        # consequence: mem0 scored 0.31 on temporal against its own published
+        # 82.3, and that single category was the entire head-to-head margin.
+        # Withholding an input the library supports understates it, exactly as
+        # the missing BM25 arm and the local MiniLM embedder did.
+        ts = _leading_date(text)
+        if ts:
+            kwargs["timestamp"] = ts
         self.memory.add(
-            req["text"],
+            text,
             user_id=self.USER,
-            metadata={"topic": req.get("topic", "")},
+            metadata={"topic": req.get("topic", ""), "date": ts or ""},
             infer=True,
+            **kwargs,
         )
         return {"ok": True, "stored": max(0, len(self._all()) - before)}
 

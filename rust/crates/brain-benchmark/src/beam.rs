@@ -40,6 +40,9 @@ fn chunk_words() -> usize {
 pub struct Question {
     pub question: String,
     pub gold: String,
+    /// Criteria the response must satisfy. BEAM ships these per question and
+    /// they, not similarity to the reference, define correctness here.
+    pub rubric: Vec<String>,
     pub category: String,
     /// Abstention questions are unanswerable by construction; declining is right.
     pub abstention: bool,
@@ -62,6 +65,8 @@ struct RawSession {
 struct RawQuestion {
     question: String,
     gold: String,
+    #[serde(default)]
+    rubric: Vec<String>,
     category: String,
 }
 
@@ -107,11 +112,20 @@ pub fn load(path: &str) -> Result<Vec<Conversation>, String> {
                     abstention: q.category == "abstention",
                     question: q.question,
                     gold: q.gold,
+                    rubric: q.rubric,
                     category: q.category,
                 })
                 .collect(),
         })
         .collect())
+}
+
+/// Answer length budget for BEAM, in words. Overridable for experiments.
+fn answer_words() -> usize {
+    std::env::var("BEAM_ANSWER_WORDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200)
 }
 
 /// Deterministically take up to `per_category` questions of each category.
@@ -220,13 +234,17 @@ pub fn run(
         let t1 = std::time::Instant::now();
         for (qi, q) in stratified(&conv.questions, per_category).into_iter().enumerate() {
             let context = system.recall(&q.question, crate::locomo::retrieval_budget());
-            let got = llm::answer(llm, &q.question, &context);
+            // BEAM expects long-form answers: enumerated orderings and
+            // multi-paragraph summaries, golds of 260-1450 characters. Under the
+            // 15-word cap that suits LoCoMo, `event_ordering` scored 0/40 because
+            // the reply could not physically hold an ordered list.
+            let got = llm::answer_with_limit(llm, &q.question, &context, answer_words());
             let correct = if q.abstention {
                 // Declining is the correct behaviour; a confident answer is a
                 // fabrication, which is the whole point of the category.
                 llm::judge_abstention(&got)
             } else {
-                llm::judge(llm, &q.question, &q.gold, &got)
+                llm::judge_rubric(llm, &q.question, &q.rubric, &q.gold, &got)
             };
 
             let slot = cats.entry(q.category.clone()).or_insert_with(|| CategoryResult {

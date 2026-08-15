@@ -61,12 +61,40 @@ pub fn spend() -> &'static Spend {
     SPEND.get_or_init(Spend::default)
 }
 
-/// Estimated USD spent so far, at gpt-4o-mini rates.
+/// USD per million tokens (input, output) for the models this harness drives.
+///
+/// Unknown models fall back to the most expensive entry: a spend cap that
+/// under-counts is worse than useless, and the failure is silent.
+fn model_rate(model: &str) -> (f64, f64) {
+    match model {
+        m if m.starts_with("gpt-4o-mini") => (0.15, 0.60),
+        m if m.starts_with("gpt-4o") => (2.50, 10.00),
+        m if m.starts_with("gpt-4.1-mini") => (0.40, 1.60),
+        m if m.starts_with("gpt-4.1") => (2.00, 8.00),
+        m if m.starts_with("text-embedding") => (0.02, 0.0),
+        // Local models via Ollama cost nothing.
+        m if m.contains(':') => (0.0, 0.0),
+        _ => (2.50, 10.00),
+    }
+}
+
+/// Estimated USD spent so far, priced at the most expensive model in play.
+///
+/// Previously hardcoded to gpt-4o-mini rates. A run driven by gpt-4o therefore
+/// reported $0.48 against ~$8 of real spend — a 16x under-count, which would
+/// have let `LLM_SPEND_CAP_USD=30` authorise roughly $500. The cap exists to
+/// protect a real budget, so it now prices against the dearest configured model
+/// rather than a fixed assumption.
 pub fn spend_usd() -> f64 {
     let s = spend();
     let pin = s.prompt_tokens.load(Ordering::Relaxed) as f64 / 1e6;
     let pout = s.completion_tokens.load(Ordering::Relaxed) as f64 / 1e6;
-    pin * 0.15 + pout * 0.60
+    let (rin, rout) = ["LOCOMO_MODEL", "LOCOMO_JUDGE_MODEL", "LOCOMO_EXTRACT_MODEL"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|m| model_rate(&m))
+        .fold((0.15f64, 0.60f64), |(ai, ao), (bi, bo)| (ai.max(bi), ao.max(bo)));
+    pin * rin + pout * rout
 }
 
 /// Hard ceiling in USD; the run aborts rather than exceeding it.
@@ -730,6 +758,61 @@ pub fn extract_triples(llm: &Llm, text: &str, max_triples: usize) -> Vec<(String
 
 /// Generate an answer to `question` using only `context`.
 pub fn answer(llm: &Llm, question: &str, context: &[String]) -> String {
+    answer_with_limit(llm, question, context, 15)
+}
+
+/// Grade a long-form answer against the benchmark's own rubric.
+///
+/// BEAM does not ship short reference strings: its golds run 260-1450 characters
+/// — enumerated orderings, multi-paragraph summaries, a required "I notice
+/// contradictory information" construction — and every question carries an
+/// explicit `rubric` list naming what the response must contain. Similarity to
+/// the reference is the wrong test for that; satisfying the criteria is the
+/// benchmark's own definition of correct.
+pub fn judge_rubric(llm: &Llm, question: &str, rubric: &[String], gold: &str, got: &str) -> bool {
+    if got.trim().is_empty() || looks_truncated(got) {
+        return false;
+    }
+    if rubric.is_empty() {
+        return judge(llm, question, gold, got);
+    }
+    // Abstaining is never correct for a question that has criteria to satisfy.
+    if judge_abstention(got) {
+        return false;
+    }
+    let criteria = rubric
+        .iter()
+        .enumerate()
+        .map(|(i, r)| format!("{}. {r}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let system = "You grade a response against explicit criteria. Reply with \
+        exactly one word: CORRECT or WRONG.\n\
+        CORRECT if the response satisfies the substance of most criteria — the \
+        key facts, ordering, or judgement they require are present, in any wording.\n\
+        WRONG if it misses or contradicts the essential content, or is too vague \
+        to satisfy them.";
+    let user = format!(
+        "Question: {question}\n\nCriteria the response must satisfy:\n{criteria}\n\n\
+         Response:\n{got}{NO_THINK}\n\nVerdict:"
+    );
+    let verdict = llm.chat(system, &user, 200).unwrap_or_default();
+    let v = strip_thinking(&verdict).to_uppercase();
+    v.contains("CORRECT") && !v.contains("INCORRECT")
+}
+
+/// As `answer`, with an explicit length budget.
+///
+/// 15 words is right for LoCoMo's short free-text golds and catastrophically
+/// wrong for BEAM, where a five-item ordering or a multi-paragraph summary is
+/// the expected answer — `event_ordering` scored 0/40 purely because the reply
+/// could not physically contain an ordered list.
+pub fn answer_with_limit(
+    llm: &Llm,
+    question: &str,
+    context: &[String],
+    max_words: usize,
+) -> String {
     // Inference is permitted, abstention is still required when there is no basis.
     //
     // The previous instruction — answer "using ONLY the provided context" and say
@@ -739,12 +822,27 @@ pub fn answer(llm: &Llm, question: &str, context: &[String]) -> String {
     // published 0.729, a 6.6x gap that was the prompt, not the memory. Adversarial
     // questions still need abstention, so the licence is to *infer from* the
     // context, never to invent without it.
-    let system = "You answer questions about a conversation using the provided memory \
-        context. Reply with the answer only, at most 15 words, with no reasoning shown.\n\
+    // Abstention must key on *subject absence*, not on the question being
+    // speculative. Debug dumps showed the failure precisely: "Would Caroline
+    // likely have Dr. Seuss books?" was answered NOT MENTIONED while the
+    // retrieved context said "I've got lots of kids' books - classics". Every
+    // open-domain miss was a "Would X...?" judgment question whose evidence was
+    // present; the open-ended "What fields would she pursue?" form answered fine.
+    // The model would infer, but would not commit to a likelihood verdict.
+    let system = format!("You answer questions about a conversation using the provided memory \
+        context. Reply with the answer only, at most {max_words} words, with no reasoning shown.\n\
         You may infer and draw reasonable conclusions from the context, including \
         likely preferences, motives or implications it supports.\n\
+        If the question asks what someone would likely do or prefer, or whether \
+        something is likely true, COMMIT TO A VERDICT — 'Yes', 'No', 'Likely yes' \
+        or 'Likely no' plus a few words of basis. Declining such a question is a \
+        wrong answer, not a safe one.\n\
+        A context line may begin with its session date in brackets. When the text \
+        states time relatively — 'last year', 'next month', 'the week before' — \
+        resolve it against that date and answer with the absolute date, not the \
+        relative phrase.\n\
         If the context gives no basis whatsoever for an answer, reply exactly: \
-        NOT MENTIONED";
+        NOT MENTIONED");
     let ctx = if context.is_empty() {
         "(no memories retrieved)".to_string()
     } else {
@@ -754,16 +852,19 @@ pub fn answer(llm: &Llm, question: &str, context: &[String]) -> String {
     // Budget must leave room for any preamble the model emits before the answer.
     // At 60 tokens the reply was truncated mid-deliberation and came back empty,
     // which scored zero across every category.
-    let first = llm.chat(system, &user, 500).unwrap_or_default();
+    let budget = (max_words * 6).max(500);
+    let first = llm.chat(&system, &user, budget).unwrap_or_default();
     if !first.trim().is_empty() {
         return first;
     }
     // A blank generation is a harness failure, not a wrong answer, and scoring it
     // as a miss silently understates whichever system triggered it. One retry with
     // a blunter instruction. Applied to every system equally.
-    let retry_system = "Answer the question from the context in at most 10 words. \
-        Output the answer text only. If the context lacks it, output: NOT MENTIONED";
-    llm.chat(retry_system, &user, 500).unwrap_or_default()
+    let retry_system = format!(
+        "Answer the question from the context in at most {max_words} words. \
+         Output the answer text only. If the context lacks it, output: NOT MENTIONED"
+    );
+    llm.chat(&retry_system, &user, budget).unwrap_or_default()
 }
 
 /// Judge whether `got` conveys the same fact as `gold`.
