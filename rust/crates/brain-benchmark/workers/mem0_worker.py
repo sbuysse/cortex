@@ -164,25 +164,24 @@ class Mem0Store:
         """
         before = len(self._all())
         text = req["text"]
-        kwargs = {}
-        # Pass the session date through as mem0's own `timestamp`.
+        # No `timestamp=` here: the OSS Memory SDK rejects it outright with
+        # "The timestamp parameter is not supported by the OSS Memory SDK", which
+        # makes `add` raise and stores nothing. An earlier attempt to pass it was
+        # inert only by accident -- the date parser did not match LoCoMo's
+        # "1:56 pm on 8 May, 2023" format, so it never fired. Had it matched, every
+        # ingest call would have failed and mem0's store would have been empty.
         #
-        # Transcripts open with a `[8 May, 2023]` header and mem0 accepts a
-        # timestamp per memory, but this worker never supplied one -- so its
-        # memories were undated while Cortex anchors dates explicitly. Measured
-        # consequence: mem0 scored 0.31 on temporal against its own published
-        # 82.3, and that single category was the entire head-to-head margin.
-        # Withholding an input the library supports understates it, exactly as
-        # the missing BM25 arm and the local MiniLM embedder did.
-        ts = _leading_date(text)
-        if ts:
-            kwargs["timestamp"] = ts
+        # The date is not withheld from mem0: it is the first line of the text
+        # ingested here, exactly as Cortex receives it. Cortex retains that anchor
+        # per passage and mem0's extraction discards it -- an architectural
+        # difference, not a handicap imposed by this harness. It is the whole of
+        # mem0's low temporal score, so state it as such rather than as a defect
+        # in the comparison.
         self.memory.add(
             text,
             user_id=self.USER,
-            metadata={"topic": req.get("topic", ""), "date": ts or ""},
+            metadata={"topic": req.get("topic", ""), "date": _leading_date(text) or ""},
             infer=True,
-            **kwargs,
         )
         return {"ok": True, "stored": max(0, len(self._all()) - before)}
 
