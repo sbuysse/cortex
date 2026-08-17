@@ -9,6 +9,7 @@ members = [
     "crates/brain-cognition",
     "crates/mutation-template",
     "crates/brain-spiking",
+    "crates/brain-benchmark",
 ]
 resolver = "2"
 

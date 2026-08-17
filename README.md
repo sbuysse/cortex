@@ -6,7 +6,18 @@ A cognitive architecture in Rust combining spiking neural networks with foundati
 
 Cortex is a research platform for studying how spiking neural dynamics can form associative knowledge from multimodal input. It encodes perception (DINOv2, CLIP, Whisper, MiniLM) into spike trains, imprints knowledge into synaptic weights, and recalls through spreading activation across 2 billion connections — the same mechanism the brain uses.
 
-The system watches YouTube videos, extracts knowledge triples via LLM, imprints them into actual synaptic connections between neuron assemblies, and discovers emergent cross-domain associations through neural propagation. Knowledge lives in the weights, not in a database.
+The system watches YouTube videos, extracts knowledge triples via LLM, and stores them as weighted
+associations between concept assemblies. Those associations are not static rows: every edge carries a
+fast and a slow weight, decays with real elapsed time, consolidates during sleep only if it earned it,
+and can be erased with a receipt. **Cortex is built around retention — what a memory keeps, downgrades
+and discards — rather than around retrieval alone.**
+
+> **Where knowledge actually lives.** The concept association graph is the substrate of record, and
+> recall is BFS over it. The 2M-neuron spiking network runs alongside it and contributes the
+> `[emergent]` tag, but its synapses are randomly wired and the imprinted fraction is on the order of
+> 10⁻⁶, so it should not be read as the store of knowledge. Earlier versions of this README claimed
+> otherwise; the claim was wrong. See
+> [docs/RETENTION.md](docs/RETENTION.md) for what is and is not load-bearing.
 
 ### Neuroscience Alignment
 
@@ -17,7 +28,9 @@ Cortex is grounded in real neuroscience. See [docs/NEUROSCIENCE.md](docs/NEUROSC
 | **Neurons** | Leaky integrate-and-fire with spike-frequency adaptation | ALIF neurons (2M), SoA layout |
 | **Learning** | Three-factor STDP (pre/post timing × neuromodulator) | Eligibility traces × dopamine/ACh gating |
 | **Stability** | Homeostatic multiplicative synaptic scaling | Multiplicative drive scaling (preserves weight ratios) |
-| **Recall** | Spreading activation through synaptic connections | Spike propagation through 2B imprinted synapses |
+| **Recall** | Spreading activation through synaptic connections | BFS over the concept association graph, plus spike propagation for emergent hints |
+| **Retention** | Synaptic consolidation — labile trace decays, consolidated trace persists | Dual fast/slow edge weights, time-based decay, sleep-gated consolidation |
+| **Forgetting** | Synaptic downscaling and pruning of unused connections | Sub-threshold edges pruned, orphaned concepts reclaimed |
 | **Sequences** | Theta phase precession (temporal offset → STDP) | STDP-timed chain imprinting (5-step offset) |
 | **Modulation** | DA (reward), ACh (attention), NE (arousal), 5-HT (mood) | Four scalar modulators controlling learning and recall modes |
 | **Concepts** | Cell assemblies (~100 co-firing neurons) | 100-neuron dedicated assemblies per concept |
@@ -209,6 +222,34 @@ The `[emergent]` associations were NOT learned from TurboQuant's video — they 
 | Spiking recall | 0.1s (30 steps through association cortex) |
 | Brain scale | 2M neurons, 2B synapses, 10 regions |
 
+## Benchmarks
+
+Measured against the real `mem0` library — not a reimplementation — on
+[LoCoMo](https://snap-research.github.io/locomo/) long-conversation memory QA,
+n=653 questions, both systems sharing one extractor, answerer and judge.
+
+| retrieval budget | Cortex | mem0 2.0.14 | McNemar (exact) |
+|---|---|---|---|
+| k=50 | 0.714 | 0.602 | **p=1.2e-08** |
+| k=100 | **0.738** | 0.631 | **p=2.6e-09** |
+
+mem0 runs at full documented capability (BM25 + spaCy + OpenAI 1536d embeddings
++ `infer=True`); both systems receive byte-identical input. Cortex leads on
+single-hop (0.82 vs 0.73), multi-hop (0.72 vs 0.66) and temporal (0.69 vs 0.33);
+mem0 leads on adversarial abstention (0.97 vs 0.88). Removing temporal entirely,
+Cortex still leads 0.70 to 0.67.
+
+**Cortex is ~1.34x slower to ingest** than mem0 when both pay full extraction
+cost (1,976s vs 1,470s, cold cache).
+
+Two things this project does *not* claim: any BEAM score (the harness had two
+grading defects, now fixed, and no run has been made since), and any comparison
+against mem0's published LoCoMo 92.5 (this harness cannot reproduce that figure
+for mem0 either, so the comparison would be meaningless).
+
+Full methodology, the loss-attribution breakdown, six retracted results and the
+checklist that came out of them: **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+
 ## UI — Immersive 3D Brain Explorer
 
 Open `https://your-server:8443/` to access the brain explorer.
@@ -336,6 +377,13 @@ rust/
     brain-core/        # Hebbian networks
     brain-db/          # SQLite persistence
     brain-experiment/  # Self-improving mutation loop
+    brain-benchmark/   # LoCoMo / BEAM / forgetting / retrieval harnesses
+      src/
+        locomo.rs       # LoCoMo harness, loss attribution, McNemar
+        beam.rs         # BEAM harness, rubric grading
+        llm.rs          # shared extractor/answerer/judge, spend cap
+        adapters/       # cortex + external-process bridge
+      workers/          # mem0 worker (drives the real library)
 scripts/               # Python training, data download, model export
 templates/             # Web UI (8 HTML pages)
 docs/                  # API reference, engineering lessons

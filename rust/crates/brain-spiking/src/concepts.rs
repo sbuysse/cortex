@@ -29,6 +29,14 @@ pub struct ConceptRegistry {
     assembly_size: usize,
     /// Concept name → set of topics that mention this concept.
     topic_provenance: HashMap<String, HashSet<String>>,
+    /// Concepts that have appeared in the relation slot of a triple.
+    ///
+    /// Relations are concepts too — they get assemblies and take part in
+    /// traversal — but they are not answers, so recall must not return them.
+    /// Marking them by role replaces a hardcoded verb blacklist that could only
+    /// catch the verbs someone had thought of, plus a "four characters or fewer"
+    /// rule that silently discarded real answers like "atp".
+    relations: HashSet<String>,
 }
 
 impl ConceptRegistry {
@@ -39,7 +47,18 @@ impl ConceptRegistry {
             max_neurons,
             assembly_size,
             topic_provenance: HashMap::new(),
+            relations: HashSet::new(),
         }
+    }
+
+    /// Record that a concept was used as the relation of a triple.
+    pub fn mark_relation(&mut self, concept: &str) {
+        self.relations.insert(concept.to_string());
+    }
+
+    /// Whether this concept has ever been used as a relation.
+    pub fn is_relation(&self, concept: &str) -> bool {
+        self.relations.contains(concept)
     }
 
     /// Get or create a cell assembly for a concept.
@@ -74,6 +93,22 @@ impl ConceptRegistry {
     /// Number of registered concepts.
     pub fn len(&self) -> usize {
         self.concepts.len()
+    }
+
+    /// True if this concept is registered.
+    pub fn contains(&self, concept: &str) -> bool {
+        self.concepts.contains_key(concept)
+    }
+
+    /// Remove a concept and its topic provenance, returning its former assembly.
+    ///
+    /// The neuron slot is deliberately *not* recycled. A later concept allocated
+    /// into those neurons would inherit the removed concept's imprinted synapses,
+    /// which would resurrect part of what we were asked to erase.
+    pub fn remove(&mut self, concept: &str) -> Option<CellAssembly> {
+        self.topic_provenance.remove(concept);
+        self.relations.remove(concept);
+        self.concepts.remove(concept)
     }
 
     /// Total neurons allocated.

@@ -3704,6 +3704,107 @@ pub async fn api_brain_knowledge_graph(
 }
 
 /// Knowledge graph statistics — topics, concepts, bridges.
+/// Memory health: what is durable, what is provisional, what is about to be lost.
+pub async fn api_brain_retention_stats(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    if let Some(brain) = &state.brain {
+        if let Some(ref sb) = brain.spiking_brain {
+            let sb = sb.lock().unwrap();
+            let s = sb.knowledge.retention_stats();
+            return Json(serde_json::json!({
+                "total_edges": s.total_edges,
+                "consolidated_edges": s.consolidated_edges,
+                "volatile_edges": s.volatile_edges,
+                "never_recalled": s.never_recalled,
+                "at_risk": s.at_risk,
+                "contradicted_edges": s.contradicted_edges,
+                "durable_weight": s.durable_weight,
+                "volatile_weight": s.volatile_weight,
+                "mean_access_count": s.mean_access_count,
+                "write_salience": sb.knowledge.write_salience(),
+            }))
+            .into_response();
+        }
+    }
+    Json(serde_json::json!({"error": "Brain not initialized"})).into_response()
+}
+
+/// Run a consolidation pass on demand, rather than waiting for the sleep cycle.
+pub async fn api_brain_retention_consolidate(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    if let Some(brain) = &state.brain {
+        if let Some(ref sb) = brain.spiking_brain {
+            let mut sb = sb.lock().unwrap();
+            let report = sb.knowledge.consolidate(0.5);
+            let persisted = sb.knowledge.save_edge_state().is_ok();
+            return Json(serde_json::json!({
+                "edges_before": report.edges_before,
+                "edges_after": report.edges_after,
+                "edges_pruned": report.edges_pruned,
+                "concepts_pruned": report.concepts_pruned,
+                "weight_consolidated": report.weight_consolidated,
+                "state_persisted": persisted,
+            }))
+            .into_response();
+        }
+    }
+    Json(serde_json::json!({"error": "Brain not initialized"})).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub struct ForgetRequest {
+    pub concept: String,
+}
+
+/// Erase a concept and everything referencing it, returning a checkable receipt.
+///
+/// The receipt is the point: it reports exactly what was removed and whether a
+/// re-inspection found any residue, so a deletion request can be answered with
+/// evidence rather than an assurance.
+pub async fn api_brain_forget(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ForgetRequest>,
+) -> impl IntoResponse {
+    let concept = req.concept.trim().to_string();
+    if concept.is_empty() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "concept is required"})),
+        )
+            .into_response();
+    }
+
+    if let Some(brain) = &state.brain {
+        if let Some(ref sb) = brain.spiking_brain {
+            let mut sb = sb.lock().unwrap();
+            let receipt = sb.knowledge.forget(&concept);
+            let status = if receipt.verified_clean {
+                axum::http::StatusCode::OK
+            } else {
+                // Erasure ran but verification still found residue — surfacing this
+                // as a success would be exactly the lie the endpoint exists to avoid.
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            };
+            return (
+                status,
+                Json(serde_json::json!({
+                    "concept": receipt.concept,
+                    "edges_removed": receipt.edges_removed,
+                    "triples_removed": receipt.triples_removed,
+                    "registry_entry_removed": receipt.registry_entry_removed,
+                    "orphans_removed": receipt.orphans_removed,
+                    "verified_clean": receipt.verified_clean,
+                    "erased_at": receipt.erased_at,
+                })),
+            )
+                .into_response();
+        }
+    }
+    Json(serde_json::json!({"error": "Brain not initialized"})).into_response()
+}
+
 pub async fn api_brain_knowledge_stats(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {

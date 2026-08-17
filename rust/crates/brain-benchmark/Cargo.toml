@@ -1,0 +1,28 @@
+[package]
+name = "brain-benchmark"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+brain-spiking = { path = "../brain-spiking" }
+brain-inference = { path = "../brain-inference" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"
+reqwest = { workspace = true, features = ["json", "blocking"] }
+
+[[bin]]
+name = "forgetting-bench"
+path = "src/bin/forgetting_bench.rs"
+
+[[bin]]
+name = "beam-bench"
+path = "src/bin/beam_bench.rs"
+
+[[bin]]
+name = "locomo-bench"
+path = "src/bin/locomo_bench.rs"
+
+[[bin]]
+name = "retrieval-bench"
+path = "src/bin/retrieval_bench.rs"
