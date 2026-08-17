@@ -1,5 +1,65 @@
 # Changelog
 
+## [0.7.0] - 2026-08-17
+
+### Cortex beats mem0 on LoCoMo, and the harness that proves it
+
+**0.738 vs 0.631 at k=100, McNemar 105:35, p=2.6e-09** (n=653). At k=50,
+0.714 vs 0.602, p=1.2e-08. mem0 2.0.14 runs at full documented capability —
+fastembed BM25 + spaCy + OpenAI `text-embedding-3-small` (1536d) + `infer=True` —
+and both systems receive byte-identical input. See `docs/BENCHMARKS.md`.
+
+Cortex moved 0.602 -> 0.738. Each step is a diagnosed defect, not tuning:
+
+- **Retrieval budget was fixed at k=10** and starved the store. The k-curve is
+  monotone across five points (k=6 0.538 ... k=50 0.663) and the not-retrieved
+  bucket halved. This also explains four earlier reranking changes that measured
+  as failures: they reordered candidates sitting below the cutoff.
+- **The generator refused to commit** on likelihood questions ("Would X...?"),
+  answering NOT MENTIONED with the evidence present in context. Open-domain
+  0.29 -> 0.48. Relaxing the abstention rule alongside it cost 13 points of
+  adversarial, so the licence is narrow by design.
+- **The session date was discarded at ingest.** `PassageStore::add_text` skipped
+  lines starting with `[`, which is exactly the `[8 May, 2023]` header, so
+  relative time never resolved — gold "2022" came back as "Last year". Dates are
+  now stored per passage and re-attached at retrieval. Temporal 0.56 -> 0.69.
+
+Loss attribution now reads 70% correct / 8% never-extracted / 2% not-retrieved /
+20% retrieved-but-wrong. **Memory is 10% of remaining failures, down from 68%.**
+The bottleneck is generation, not retrieval.
+
+### Harness integrity
+
+Six results were retracted during this work; all are listed with their causes in
+`docs/BENCHMARKS.md`. The fixes:
+
+- **BEAM gold answers were empty for 360/400 questions** — the parquet names its
+  answer field per category (`answer`, `ideal_answer`, `ideal_response`,
+  `ideal_summary`), and two categories ship only a rubric. New converter plus
+  `judge_rubric`, which grades against the benchmark's own criteria. Every prior
+  BEAM figure is void; no BEAM number is published.
+- **Answers were capped at 15 words**, making BEAM's long-form categories
+  unscoreable (`event_ordering` 0/40 against 260-1450 character golds).
+  `answer_with_limit` takes the budget as a parameter.
+- **The spend cap under-counted 16x** — every run was priced at gpt-4o-mini rates
+  regardless of the model actually used, so a $30 cap authorised roughly $500.
+  Now priced per model, unknown models charged at the most expensive tier.
+- **`timestamp=` is rejected by the OSS mem0 SDK.** An attempt to pass it as a
+  fairness fix would have made every ingest call raise and left mem0's store
+  empty; it was inert only because the date parser did not match the corpus.
+  Removed.
+- Retry envelope widened to 6 attempts with 2..32s backoff after a four-hour run
+  was lost to transient transport errors and correctly rejected at 5% failures.
+
+### Not claimed
+
+No BEAM score, no comparison against mem0's published LoCoMo 92.5 (this harness
+gives mem0 0.60-0.65 in every configuration, so the figure comes from a different
+pipeline), and no ingest speed advantage — **Cortex is ~1.34x slower** than mem0
+when both pay full extraction cost. The earlier "3.24x faster" claim was a cache
+artifact.
+
+
 ## [0.6.0] - 2026-07-31
 
 ### Semantic retrieval — Cortex now competes on the axis the field actually uses

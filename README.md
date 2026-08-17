@@ -222,6 +222,34 @@ The `[emergent]` associations were NOT learned from TurboQuant's video — they 
 | Spiking recall | 0.1s (30 steps through association cortex) |
 | Brain scale | 2M neurons, 2B synapses, 10 regions |
 
+## Benchmarks
+
+Measured against the real `mem0` library — not a reimplementation — on
+[LoCoMo](https://snap-research.github.io/locomo/) long-conversation memory QA,
+n=653 questions, both systems sharing one extractor, answerer and judge.
+
+| retrieval budget | Cortex | mem0 2.0.14 | McNemar (exact) |
+|---|---|---|---|
+| k=50 | 0.714 | 0.602 | **p=1.2e-08** |
+| k=100 | **0.738** | 0.631 | **p=2.6e-09** |
+
+mem0 runs at full documented capability (BM25 + spaCy + OpenAI 1536d embeddings
++ `infer=True`); both systems receive byte-identical input. Cortex leads on
+single-hop (0.82 vs 0.73), multi-hop (0.72 vs 0.66) and temporal (0.69 vs 0.33);
+mem0 leads on adversarial abstention (0.97 vs 0.88). Removing temporal entirely,
+Cortex still leads 0.70 to 0.67.
+
+**Cortex is ~1.34x slower to ingest** than mem0 when both pay full extraction
+cost (1,976s vs 1,470s, cold cache).
+
+Two things this project does *not* claim: any BEAM score (the harness had two
+grading defects, now fixed, and no run has been made since), and any comparison
+against mem0's published LoCoMo 92.5 (this harness cannot reproduce that figure
+for mem0 either, so the comparison would be meaningless).
+
+Full methodology, the loss-attribution breakdown, six retracted results and the
+checklist that came out of them: **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+
 ## UI — Immersive 3D Brain Explorer
 
 Open `https://your-server:8443/` to access the brain explorer.
@@ -349,6 +377,13 @@ rust/
     brain-core/        # Hebbian networks
     brain-db/          # SQLite persistence
     brain-experiment/  # Self-improving mutation loop
+    brain-benchmark/   # LoCoMo / BEAM / forgetting / retrieval harnesses
+      src/
+        locomo.rs       # LoCoMo harness, loss attribution, McNemar
+        beam.rs         # BEAM harness, rubric grading
+        llm.rs          # shared extractor/answerer/judge, spend cap
+        adapters/       # cortex + external-process bridge
+      workers/          # mem0 worker (drives the real library)
 scripts/               # Python training, data download, model export
 templates/             # Web UI (8 HTML pages)
 docs/                  # API reference, engineering lessons
